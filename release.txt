@@ -1,0 +1,2 @@
+az login
+func azure fuctionapp publish serverless-pokequeuedorian-dev
