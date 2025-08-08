@@ -4,8 +4,10 @@ import azure.functions as func
 import json
 import logging
 import requests
-from dotenv import load_dotenv
+import random
 import pandas as pd
+
+from dotenv import load_dotenv
 from azure.storage.blob import BlobServiceClient
 
 app = func.FunctionApp()
@@ -32,6 +34,17 @@ def QueueTriggerPokeReport(azqueue: func.QueueMessage):
     update_request( id , "inprogress" )
     request_info = get_request(id)
     pokemons = get_pokemons( request_info[0]["type"] )
+
+    # Obtener sample_size desde la base de datos
+    sample_size = request_info[0]["sample_size"]
+    if sample_size is not None:
+        try:
+            sample_size = int(sample_size)
+            if 0 < sample_size < len(pokemons):
+                pokemons = random.sample(pokemons, sample_size)
+        except Exception as e:
+            logger.warning(f"Valor inválido para sample_data: {sample_size}. Se usarán todos los registros.")
+
     pokemon_bytes = generate_csv_to_blob( pokemons )
     blob_name = f"poke_report_{id}.csv"
     upload_csv_to_blob( blob_name=blob_name, csv_data=pokemon_bytes )
@@ -62,10 +75,38 @@ def get_pokemons( type: str ) -> dict:
     pokemon_entries = data.get("pokemon", [] )
     return [ p["pokemon"] for p in pokemon_entries ]
 
-def generate_csv_to_blob( pokemon_list: list ) -> bytes:
-    df = pd.DataFrame( pokemon_list )
+def generate_csv_to_blob(pokemon_list: list) -> bytes:
+    detailed_pokemons = []
+    for p in pokemon_list:
+        try:
+            resp = requests.get(p["url"], timeout=10)
+            if resp.status_code != 200:
+                logger.warning(f"No se pudo obtener detalles para {p['name']}")
+                continue
+            poke_data = resp.json()
+            stats = {stat['stat']['name']: stat['base_stat'] for stat in poke_data.get('stats', [])}
+            abilities = poke_data.get('abilities', [])
+            first_ability = abilities[0]['ability']['name'] if abilities else None
+
+            detailed_pokemons.append({
+                "name": p["name"],
+                "url": p["url"],
+                "HP": stats.get("hp"),
+                "Attack": stats.get("attack"),
+                "Defense": stats.get("defense"),
+                "Special Attack": stats.get("special-attack"),
+                "Special Defense": stats.get("special-defense"),
+                "Speed": stats.get("speed"),
+                "Ability": first_ability,
+                "Height": poke_data.get("height")
+            })
+        except Exception as e:
+            logger.error(f"Error obteniendo detalles de {p['name']}: {e}")
+            continue
+
+    df = pd.DataFrame(detailed_pokemons)
     output = io.StringIO()
-    df.to_csv( output , index=False, encoding='utf-8' )
+    df.to_csv(output, index=False, encoding='utf-8')
     csv_bytes = output.getvalue().encode('utf-8')
     output.close()
     return csv_bytes
